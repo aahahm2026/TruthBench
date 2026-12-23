@@ -4,6 +4,7 @@ pub mod detect;
 pub mod runner;
 pub mod telemetry;
 pub mod history;
+pub mod verdict;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
