@@ -1,5 +1,6 @@
 pub mod types;
 pub mod paths;
+pub mod detect;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {

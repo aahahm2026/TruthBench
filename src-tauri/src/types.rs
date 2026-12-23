@@ -63,6 +63,12 @@ pub struct StepPlan {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct StepOverride {
+    pub id: StepId,
+    pub command: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct StepResult {
     pub id: StepId,
     pub status: StepStatus,
