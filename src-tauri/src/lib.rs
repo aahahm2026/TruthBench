@@ -5,6 +5,7 @@ pub mod runner;
 pub mod telemetry;
 pub mod history;
 pub mod verdict;
+pub mod pipeline;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
