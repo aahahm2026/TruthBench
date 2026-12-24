@@ -408,6 +408,54 @@ mod tests {
         );
     }
 
+    // Review finding (2026-12-24, Important): CREATE_NO_WINDOW is a per-process
+    // flag — it does not propagate to grandchildren. npm.cmd/npx.cmd are cmd.exe
+    // scripts, and cmd.exe then spawns node.exe via its own CreateProcess. This
+    // test mirrors that exact shape: runner -> cmd.exe (flagged direct child)
+    // -> powershell (grandchild) reports its OWN GetConsoleWindow().
+    // The probe rides -EncodedCommand (UTF-16LE base64): a quoted .ps1 path
+    // passed through cmd /C gets mangled by cmd's quote-stripping rules (the
+    // first draft died with no output — errors []); base64 is quote- and
+    // space-free, so the chain survives.
+    // PASS => suppression holds through the cmd intermediate for every
+    // check shape TruthBench runs (npm/npx/cargo/powershell/user commands).
+    #[cfg(windows)]
+    #[test]
+    fn cmd_intermediate_grandchild_gets_no_console_window() {
+        use base64::Engine as _;
+        let probe = concat!(
+            "Add-Type -MemberDefinition '[DllImport(\"kernel32.dll\")] ",
+            "public static extern IntPtr GetConsoleWindow();' -Name K -Namespace N; ",
+            "Write-Output ('TBGC:' + [N.K]::GetConsoleWindow())",
+        );
+        let utf16_le: Vec<u8> = probe
+            .encode_utf16()
+            .flat_map(|u| u.to_le_bytes())
+            .collect();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(utf16_le);
+        let r = TokioExec.exec(&plan_with(
+            vec![
+                s("cmd"),
+                s("/C"),
+                format!("powershell -NoProfile -EncodedCommand {}", b64),
+            ],
+            std::env::temp_dir(),
+            60,
+        ));
+        assert_eq!(r.status, StepStatus::Passed, "errors were: {:?}", r.errors);
+        let reported = r
+            .tail
+            .lines()
+            .find(|l| l.starts_with("TBGC:"))
+            .unwrap_or("")
+            .trim();
+        assert_eq!(
+            reported, "TBGC:0",
+            "grandchild's GetConsoleWindow() was {:?} — full tail: {:?}",
+            reported, r.tail
+        );
+    }
+
     // --- Windows command resolution (partner-reported bug fix) ---------------
     //
     // The injected-dir tests exercise the resolver without mutating
