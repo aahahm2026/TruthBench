@@ -83,3 +83,30 @@ button.ghost { background: transparent; }
 pre { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 10px; overflow: auto; max-height: 240px; font-family: ui-monospace, Consolas, monospace; font-size: 0.8rem; }
 
 .baseline { display: flex; justify-content: space-between; align-items: center; color: #8b949e; font-size: 0.85rem; }
+
+/* --- Task 13 additions ---------------------------------------------------- */
+
+.detected { color: #8b949e; font-size: 0.85rem; }
+
+#steps { display: flex; flex-direction: column; gap: 6px; }
+.step-row { display: flex; gap: 10px; align-items: center; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; }
+.step-label { flex: 0 0 90px; font-size: 0.85rem; font-weight: 600; }
+.step-cmd { flex: 1; background: var(--bg); border: 1px solid var(--border); color: var(--text); border-radius: 4px; padding: 6px 8px; font-family: ui-monospace, Consolas, monospace; font-size: 0.8rem; }
+.gate-badge { flex: 0 0 auto; font-size: 0.7rem; font-weight: 700; border: 1px solid var(--border); border-radius: 4px; padding: 3px 6px; color: #8b949e; }
+.gate-badge.hard { border-color: var(--fail); color: var(--fail); }
+
+.chip.skip { border-color: var(--border); color: #8b949e; }
+.chip.running { border-color: var(--accent); color: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+
+.banner.verified { border-color: var(--pass); color: var(--pass); font-weight: 700; }
+.banner.broken { border-color: var(--fail); color: var(--fail); font-weight: 700; }
+.banner.slowdown { border-color: var(--warn); color: var(--warn); font-weight: 700; }
+
+.card .delta-head { font-weight: 700; }
+.card .delta-sub { color: #8b949e; font-size: 0.8rem; }
+
+#shot img.shot-img { max-width: 100%; border: 1px solid var(--border); border-radius: 6px; }
+
+.toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 8px 14px; font-size: 0.85rem; max-width: 80%; z-index: 10; }
+.toast.hidden { display: none; }
