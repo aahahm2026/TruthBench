@@ -9,6 +9,7 @@ pub mod pipeline;
 #[cfg(windows)]
 pub mod winctl;
 pub mod webtest;
+pub mod report;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
