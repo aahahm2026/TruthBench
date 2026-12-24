@@ -14,11 +14,10 @@ pub mod tauri_sink;
 
 use base64::Engine as _;
 use pipeline::{RunOpts, StartupProbe, StepSink};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::Emitter as _;
-use types::{Gate, Plan, RunRecord, StepId};
+use types::{Plan, RunRecord, StepId};
 
 /// Frontend-facing preview: detection only — no side effects, no execution.
 /// (Task 12 ruling: returns Result rather than the plan's bare Plan — detect
@@ -104,13 +103,15 @@ async fn run_truth_check(
         None
     };
 
-    // Verdict: hard/soft gates + deltas vs the resolved baseline. Steps not
-    // in the gate map (synthetic Benchmark chip) default to Soft and can
-    // never escalate the run (Task 7 ruling).
-    let gates: HashMap<StepId, Gate> = plan.steps.iter().map(|s| (s.id, s.gate)).collect();
+    // Verdict: hard/soft gates + deltas vs the resolved baseline. The gate
+    // map comes from the pipeline (Task 13 follow-up): materialized override
+    // steps (Unknown projects' generic rows) carry their derived gates, so a
+    // Failed Build/Tests escalates to BROKEN instead of defaulting to Soft.
+    // The synthetic Benchmark chip stays out of the map and defaults to Soft
+    // — it can never escalate the run (Task 7 ruling).
     let evaluation = verdict::evaluate(
         &steps,
-        &gates,
+        &outcome.gates,
         &outcome.metrics,
         baseline_metrics.as_ref(),
         opts.threshold_pct,

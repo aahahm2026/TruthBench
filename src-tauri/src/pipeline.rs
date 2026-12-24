@@ -71,6 +71,14 @@ pub struct RunOutcome {
     pub steps: Vec<StepResult>,
     pub metrics: RunMetrics,
     pub run_id: String,
+    /// id -> gate for every step the run can report: detected steps keep
+    /// their gates, materialized override steps carry the derived ones, and
+    /// the skip-build placeholder keeps Build's entry. lib.rs feeds this map
+    /// to the verdict (Task 13 follow-up): map-absent steps default to Soft
+    /// in verdict.rs, so a map built from plan.steps alone would judge
+    /// materialized Build/UnitTests as Soft — a broken build could report
+    /// VERIFIED. The pipeline is the single source of truth for gates.
+    pub gates: HashMap<StepId, Gate>,
 }
 
 pub async fn run_plan(
@@ -112,6 +120,12 @@ pub async fn run_plan(
             });
         }
     }
+
+    // 1b. Effective gate map — built AFTER overrides materialize steps and
+    //     BEFORE the skip-build removal, so the Build placeholder's entry
+    //     survives for the verdict (its Exe missing-artifact form is Failed
+    //     and must escalate to BROKEN, not default to Soft).
+    let gates: HashMap<StepId, Gate> = steps.iter().map(|s| (s.id, s.gate)).collect();
 
     // 2. Skip-build: drop the Build step, emit a placeholder. An Exe project
     //    with no artifact instead fails fast ("artifact not found") — its
@@ -365,6 +379,7 @@ pub async fn run_plan(
         steps: all,
         metrics: m,
         run_id,
+        gates,
     }
 }
 
@@ -840,5 +855,74 @@ mod tests {
             exec.seen_commands(StepId::UiSmoke),
             vec![vec!["user-run".to_string()]]
         );
+    }
+
+    // --- Task 13 follow-up: outcome.gates must cover every reported step --
+    //
+    // The gap: lib.rs built the verdict gate map from plan.steps — empty for
+    // Unknown projects — while run_plan materializes Build/UnitTests as Hard
+    // from user overrides. verdict::evaluate defaults map-absent steps to
+    // Soft, so a Failed materialized Build warned instead of escalating to
+    // BROKEN. The pipeline is the single source of truth for effective
+    // gates; RunOutcome now carries the map and lib.rs consumes it.
+
+    #[tokio::test]
+    async fn outcome_gates_cover_materialized_steps() {
+        // (j) Unknown-project shape: empty plan, three user rows materialize
+        // with derived gates — the outcome map must report those real gates
+        // so the verdict can judge materialized hard steps as hard.
+        let exec = Arc::new(FakeExec::new());
+        let sink = RecordingSink::default();
+        let mut metrics = fake_metrics();
+        let p = Plan {
+            project_path: std::env::temp_dir(),
+            kind: ProjectKind::Unknown,
+            steps: vec![],
+            exe_path: None,
+        };
+        let o = RunOpts {
+            skip_build: false,
+            overrides: vec![
+                StepOverride {
+                    id: StepId::Build,
+                    command: vec!["cmd".to_string()],
+                },
+                StepOverride {
+                    id: StepId::UnitTests,
+                    command: vec!["cmd".to_string()],
+                },
+                StepOverride {
+                    id: StepId::UiSmoke,
+                    command: vec!["cmd".to_string()],
+                },
+            ],
+            threshold_pct: 20.0,
+        };
+        let out = run_plan(&p, &o, exec.clone(), &sink, &mut metrics, None).await;
+        assert_eq!(out.gates.get(&StepId::Build), Some(&Gate::Hard));
+        assert_eq!(out.gates.get(&StepId::UnitTests), Some(&Gate::Hard));
+        assert_eq!(out.gates.get(&StepId::UiSmoke), Some(&Gate::Soft));
+        // The synthetic Benchmark chip stays out of the map: verdict.rs
+        // defaults it to Soft (Task 7 ruling — it can never escalate).
+        assert!(out.gates.get(&StepId::Benchmark).is_none());
+    }
+
+    #[tokio::test]
+    async fn outcome_gates_keep_skipped_build() {
+        // (k) skip_build removes Build from execution, but its placeholder
+        // still lands in outcome.steps — the map must keep the entry so the
+        // verdict judges it (the Exe missing-artifact placeholder is Failed
+        // and must escalate to BROKEN, not default to Soft).
+        let exec = Arc::new(FakeExec::new());
+        let sink = RecordingSink::default();
+        let mut metrics = fake_metrics();
+        let p = plan(vec![
+            sp(StepId::Build, StepKind::Build, Gate::Hard, vec![]),
+            sp(StepId::UnitTests, StepKind::Test, Gate::Hard, vec![StepId::Build]),
+        ]);
+        let out = run_plan(&p, &opts(true), exec.clone(), &sink, &mut metrics, None).await;
+        assert_eq!(out.gates.get(&StepId::Build), Some(&Gate::Hard));
+        assert_eq!(out.gates.get(&StepId::UnitTests), Some(&Gate::Hard));
+        assert!(find(&sink.seen, StepId::Build).tail.contains("skipped by user"));
     }
 }
