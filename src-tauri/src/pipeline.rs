@@ -16,6 +16,7 @@ use crate::types::{
     Gate, Plan, ProjectKind, RunMetrics, StepId, StepKind, StepOverride, StepPlan, StepResult,
     StepStatus,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -24,6 +25,9 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
+// Task 12 ruling: serde derives added here (not in Task 8) because the
+// `run_truth_check` command takes RunOpts as a frontend-supplied argument.
+#[derive(Serialize, Deserialize, Clone)]
 pub struct RunOpts {
     pub skip_build: bool,
     pub overrides: Vec<StepOverride>,
