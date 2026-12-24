@@ -6,6 +6,8 @@ pub mod telemetry;
 pub mod history;
 pub mod verdict;
 pub mod pipeline;
+#[cfg(windows)]
+pub mod winctl;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
