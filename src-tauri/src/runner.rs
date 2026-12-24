@@ -3,6 +3,7 @@
 
 use crate::types::{StepPlan, StepResult, StepStatus};
 use std::io::Read;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -32,8 +33,12 @@ impl Exec for TokioExec {
         }
 
         // Argument array (never a shell string) — Review Focus #1: paths with
-        // spaces/Unicode must work end-to-end.
-        let mut cmd = Command::new(plan.command[0].as_str());
+        // spaces/Unicode must work end-to-end. Resolve before spawn: on
+        // Windows CreateProcess assumes .exe for extension-less names (bare
+        // "npm" -> npm.exe, while Node.js ships npm.cmd) — the partner-
+        // reported NodeWeb bug fix; unresolved names fall through unchanged,
+        // keeping the fail-fast error path below intact.
+        let mut cmd = Command::new(resolve_command(&plan.command[0]));
         cmd.args(plan.command[1..].iter().map(|a| a.as_str()))
             .current_dir(&plan.cwd)
             .stdout(Stdio::piped())
@@ -145,6 +150,71 @@ fn spawn_reader<R: Read + Send + 'static>(mut pipe: R) -> std::thread::JoinHandl
         let _ = pipe.read_to_end(&mut bytes);
         String::from_utf8_lossy(&bytes).into_owned()
     })
+}
+
+// --- Windows command resolution (partner-reported bug fix) ------------------
+//
+// CreateProcess does NOT resolve PATHEXT extensions: bare "npm" makes it look
+// for "npm.exe", while Node.js ships npm.cmd/npx.cmd (plus extension-less
+// shims CreateProcess cannot execute at all) — the "npm not found on PATH"
+// failure on NodeWeb projects. Bare names are resolved before spawning:
+// candidate extensions are searched in the inherited PATH, then common
+// install dirs as a fallback. Names with a separator or an explicit extension
+// pass through unchanged (CreateProcess runs .cmd/.bat — Task 10 verified).
+
+/// Extensions CreateProcess can execute, searched per dir in this order
+/// (.exe first: preserves today's behavior for tools that ship an .exe).
+#[cfg(windows)]
+const RESOLVE_EXTS: &[&str] = &[".exe", ".cmd", ".bat", ".com"];
+
+/// Common Node.js install locations, checked when the inherited PATH lacks
+/// the tool (the app may be launched from a stripped environment).
+#[cfg(windows)]
+const NODEJS_FALLBACK_DIRS: &[&str] = &[
+    r"C:\Program Files\nodejs",
+    r"C:\Program Files (x86)\nodejs",
+    r"C:\nodejs",
+];
+
+/// Pure resolution core: search the given dirs (PATH first, then fallbacks),
+/// trying each extension per dir — dir precedence beats extension precedence,
+/// mirroring cmd.exe's PATHEXT semantics. Dirs are injectable so tests can
+/// exercise the fallback branch without touching process-global env (Task 10
+/// ruling: edition 2024 `set_var` is unsafe and races parallel tests).
+#[cfg(windows)]
+fn resolve_with(name: &str, path_dirs: &[PathBuf], fallback_dirs: &[PathBuf]) -> Option<PathBuf> {
+    let p = std::path::Path::new(name);
+    // A separator or an explicit extension already names something
+    // CreateProcess can run — pass it through unchanged.
+    if p.components().count() > 1 || p.extension().is_some() {
+        return Some(PathBuf::from(name));
+    }
+    for dir in path_dirs.iter().chain(fallback_dirs.iter()) {
+        for ext in RESOLVE_EXTS {
+            let candidate = dir.join(format!("{name}{ext}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Resolve `plan.command[0]` to something CreateProcess can actually launch.
+/// Unresolved names fall through unchanged, preserving the runner's fail-fast
+/// error path (and its message) for genuinely missing tools. Non-Windows:
+/// identity — POSIX names carry no PATHEXT.
+#[cfg(windows)]
+pub fn resolve_command(name: &str) -> PathBuf {
+    let path_dirs: Vec<PathBuf> =
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
+    let fallback_dirs: Vec<PathBuf> = NODEJS_FALLBACK_DIRS.iter().map(PathBuf::from).collect();
+    resolve_with(name, &path_dirs, &fallback_dirs).unwrap_or_else(|| PathBuf::from(name))
+}
+
+#[cfg(not(windows))]
+pub fn resolve_command(name: &str) -> PathBuf {
+    PathBuf::from(name)
 }
 
 #[cfg(test)]
@@ -266,5 +336,104 @@ mod tests {
             30,
         ));
         assert_eq!(r.status, StepStatus::Passed);
+    }
+
+    // Partner-reported bug (2026-12-24): NodeWeb projects' Build/Typecheck
+    // steps die instantly with "npm not found on PATH". Root cause:
+    // CreateProcess assumes .exe for extension-less names, but Node.js ships
+    // npm.cmd/npx.cmd (and extension-less shims it cannot execute). This
+    // test reproduces the failure through the real runner before the fix.
+    #[test]
+    fn bare_npm_command_execs() {
+        let r = TokioExec.exec(&plan_with(
+            vec![s("npm"), s("--version")],
+            std::env::temp_dir(),
+            60,
+        ));
+        assert_eq!(r.status, StepStatus::Passed, "errors were: {:?}", r.errors);
+        assert_eq!(r.exit_code, Some(0));
+    }
+
+    // --- Windows command resolution (partner-reported bug fix) ---------------
+    //
+    // The injected-dir tests exercise the resolver without mutating
+    // process-global env (Task 10 ruling: edition 2024 `set_var` is unsafe
+    // and races parallel tests). Machine-dependent tests follow the Task 10
+    // precedent of hardcoding C:\Program Files\nodejs (this repo strictly
+    // targets Windows 11 with Node.js installed).
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_bare_npm_finds_cmd_in_path() {
+        let nodejs = PathBuf::from(r"C:\Program Files\nodejs");
+        let got = resolve_with("npm", &[nodejs], &[]);
+        assert!(got.is_some(), "npm.cmd should resolve via the injected dir");
+        assert!(got.unwrap().to_string_lossy().ends_with("npm.cmd"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_falls_back_to_common_dirs_when_path_misses() {
+        // PATH without nodejs (app launched from a stripped environment):
+        // the fallback list must still find npm.cmd.
+        let fallback: Vec<PathBuf> = NODEJS_FALLBACK_DIRS.iter().map(PathBuf::from).collect();
+        let got = resolve_with("npm", &[], &fallback);
+        assert!(got.is_some(), "fallback dirs must find npm.cmd");
+        assert!(got.unwrap().to_string_lossy().ends_with("npm.cmd"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_bare_prefers_exe_over_cmd() {
+        // node.exe exists in the nodejs dir: .exe (first candidate) wins —
+        // today's working behavior for tools that ship an .exe is preserved.
+        let nodejs = PathBuf::from(r"C:\Program Files\nodejs");
+        let got = resolve_with("node", &[nodejs], &[]).expect("node.exe should resolve");
+        assert!(got.to_string_lossy().ends_with("node.exe"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_bare_npx_finds_cmd() {
+        let nodejs = PathBuf::from(r"C:\Program Files\nodejs");
+        let got = resolve_with("npx", &[nodejs], &[]).expect("npx.cmd should resolve");
+        assert!(got.to_string_lossy().ends_with("npx.cmd"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_separator_or_extension_passes_through() {
+        // A separator or explicit extension already names something
+        // CreateProcess can run (Task 10: .cmd spawns fine).
+        assert_eq!(
+            resolve_with(r"C:\Windows\System32\cmd.exe", &[], &[]),
+            Some(PathBuf::from(r"C:\Windows\System32\cmd.exe"))
+        );
+        assert_eq!(resolve_with("npm.cmd", &[], &[]), Some(PathBuf::from("npm.cmd")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_unknown_name_returns_none() {
+        assert_eq!(resolve_with("definitely_not_a_tool_xyz", &[], &[]), None);
+    }
+
+    // The public API never fails: an unresolved name falls through unchanged,
+    // preserving the runner's fail-fast error path for genuinely missing tools.
+    #[test]
+    fn resolve_command_unknown_falls_through() {
+        let got = resolve_command("definitely_not_a_tool_xyz");
+        assert_eq!(got, PathBuf::from("definitely_not_a_tool_xyz"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_command_npm_on_this_machine() {
+        // End-to-end through the real PATH: nodejs is installed (Task 10
+        // precedent); bare "npm" must land on npm.cmd and be a real file.
+        // (If PATH lacks nodejs, the fallback dirs still land there.)
+        let got = resolve_command("npm");
+        assert!(got.to_string_lossy().ends_with("npm.cmd"), "resolved to: {:?}", got);
+        assert!(got.is_file());
     }
 }
