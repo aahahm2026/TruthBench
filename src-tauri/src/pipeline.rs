@@ -84,11 +84,32 @@ pub async fn run_plan(
     let run_id = Uuid::new_v4().to_string();
     let t0 = Instant::now();
 
-    // 1. Apply overrides (replace command by StepId).
+    // 1. Apply overrides: replace the command of a matching step, or add
+    //    the step when the plan lacks it (Task 13 ruling: unknown projects
+    //    present three generic rows that must materialize as real steps;
+    //    derived defaults mirror detect.rs conventions).
     let mut steps: Vec<StepPlan> = plan.steps.clone();
     for ov in &opts.overrides {
         if let Some(sp) = steps.iter_mut().find(|s| s.id == ov.id) {
             sp.command = ov.command.clone();
+        } else {
+            let (gate, kind) = match ov.id {
+                StepId::Build => (Gate::Hard, StepKind::Build),
+                StepId::UnitTests => (Gate::Hard, StepKind::Test),
+                StepId::UiSmoke => (Gate::Soft, StepKind::UiSmoke),
+                StepId::Benchmark => (Gate::Soft, StepKind::Telemetry),
+                _ => (Gate::Soft, StepKind::Check), // Typecheck / Lint / Format
+            };
+            steps.push(StepPlan {
+                id: ov.id,
+                label: format!("{:?}", ov.id),
+                command: ov.command.clone(),
+                cwd: plan.project_path.clone(),
+                gate,
+                kind,
+                depends_on: vec![],
+                timeout_secs: 900, // DEFAULT_TIMEOUT_SECS (detect.rs)
+            });
         }
     }
 
@@ -220,14 +241,25 @@ pub async fn run_plan(
                                 errors,
                             }
                         }
-                        _ => StepResult {
-                            id: StepId::UiSmoke,
-                            status: StepStatus::Skipped,
-                            exit_code: None,
-                            duration_ms: 0,
-                            tail: "no executable to probe".to_string(),
-                            errors: vec![],
-                        },
+                        _ => {
+                            // Task 13 ruling: a user-supplied UI smoke command
+                            // (generic "Run" row or an edited detected row)
+                            // executes through exec; detected UI smoke steps
+                            // carry no command (Task 4 ruling) and keep the
+                            // probe/Skipped semantics.
+                            if sp.command.is_empty() {
+                                StepResult {
+                                    id: StepId::UiSmoke,
+                                    status: StepStatus::Skipped,
+                                    exit_code: None,
+                                    duration_ms: 0,
+                                    tail: "no executable to probe".to_string(),
+                                    errors: vec![],
+                                }
+                            } else {
+                                ex.exec(&sp)
+                            }
+                        }
                     }
                 });
             } else {
@@ -710,5 +742,103 @@ mod tests {
         let bench = find(&sink.seen, StepId::Benchmark);
         assert_eq!(bench.status, StepStatus::Passed);
         assert!(bench.tail.contains("telemetry sampled"));
+    }
+
+    // --- Task 13 additions: overrides materialize unknown-project rows -----
+
+    #[tokio::test]
+    async fn override_adds_missing_step() {
+        // (g) Unknown-project shape: empty plan; user rows materialize as
+        // real steps with derived gate/kind, the project cwd, no deps.
+        let exec = Arc::new(FakeExec::new());
+        let sink = RecordingSink::default();
+        let mut metrics = fake_metrics();
+        let p = Plan {
+            project_path: std::env::temp_dir(),
+            kind: ProjectKind::Unknown,
+            steps: vec![],
+            exe_path: None,
+        };
+        let o = RunOpts {
+            skip_build: false,
+            overrides: vec![
+                StepOverride {
+                    id: StepId::Build,
+                    command: vec!["cmd".to_string()],
+                },
+                StepOverride {
+                    id: StepId::UnitTests,
+                    command: vec!["cmd".to_string()],
+                },
+            ],
+            threshold_pct: 20.0,
+        };
+        run_plan(&p, &o, exec.clone(), &sink, &mut metrics, None).await;
+        assert_eq!(find(&sink.seen, StepId::Build).status, StepStatus::Passed);
+        assert_eq!(find(&sink.seen, StepId::UnitTests).status, StepStatus::Passed);
+        assert_eq!(
+            exec.seen_commands(StepId::Build),
+            vec![vec!["cmd".to_string()]]
+        );
+        let seen = exec.seen.lock().unwrap();
+        let b = seen.iter().find(|s| s.id == StepId::Build).unwrap();
+        assert_eq!(b.gate, Gate::Hard, "Build must be a hard gate");
+        assert_eq!(b.kind, StepKind::Build);
+        assert_eq!(b.cwd, std::env::temp_dir());
+        assert!(b.depends_on.is_empty());
+    }
+
+    #[tokio::test]
+    async fn uismoke_override_command_execs() {
+        // (h) No exe/probe: a user-supplied UI smoke command executes through
+        // exec instead of being skipped as "no executable to probe".
+        let exec = Arc::new(FakeExec::new());
+        let sink = RecordingSink::default();
+        let mut metrics = fake_metrics();
+        let p = plan(vec![]);
+        let o = RunOpts {
+            skip_build: false,
+            overrides: vec![StepOverride {
+                id: StepId::UiSmoke,
+                command: vec!["my-run".to_string()],
+            }],
+            threshold_pct: 20.0,
+        };
+        run_plan(&p, &o, exec.clone(), &sink, &mut metrics, None).await;
+        assert_eq!(find(&sink.seen, StepId::UiSmoke).status, StepStatus::Passed);
+        assert_eq!(
+            exec.seen_commands(StepId::UiSmoke),
+            vec![vec!["my-run".to_string()]]
+        );
+    }
+
+    #[tokio::test]
+    async fn uismoke_detected_step_with_override_command_execs() {
+        // (i) A detected UI smoke step carries no command (Task 4 ruling);
+        // an override supplying one must exec, not hit the probe branch.
+        let exec = Arc::new(FakeExec::new());
+        let sink = RecordingSink::default();
+        let mut metrics = fake_metrics();
+        let mut p = plan(vec![sp(
+            StepId::UiSmoke,
+            StepKind::UiSmoke,
+            Gate::Soft,
+            vec![],
+        )]);
+        p.steps[0].command = vec![]; // detected reality: no command
+        let o = RunOpts {
+            skip_build: false,
+            overrides: vec![StepOverride {
+                id: StepId::UiSmoke,
+                command: vec!["user-run".to_string()],
+            }],
+            threshold_pct: 20.0,
+        };
+        run_plan(&p, &o, exec.clone(), &sink, &mut metrics, None).await;
+        assert_eq!(find(&sink.seen, StepId::UiSmoke).status, StepStatus::Passed);
+        assert_eq!(
+            exec.seen_commands(StepId::UiSmoke),
+            vec![vec!["user-run".to_string()]]
+        );
     }
 }

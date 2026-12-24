@@ -80,9 +80,16 @@ async fn run_truth_check(
     // Web-smoke injection + screenshot resolution. The screenshot path is a
     // pure function of run_id (Task 8 ruling), reconstructed here; file
     // existence is the source of truth (probe/webcheck only write on success).
+    // A user-supplied UI smoke command (Task 13: generic "Run" row or an
+    // edited detected row) already executed through the pipeline — never
+    // clobber its result with the automatic web smoke.
+    let user_smoke = opts
+        .overrides
+        .iter()
+        .any(|o| o.id == StepId::UiSmoke && !o.command.is_empty());
     let mut steps = outcome.steps;
     let shot = root.join("screenshots").join(format!("{}.png", outcome.run_id));
-    if plan.exe_path.is_none() {
+    if plan.exe_path.is_none() && !user_smoke {
         if let Some(entry) = webtest::html_entry(&plan) {
             let wr = webtest::web_smoke(&entry, &shot);
             if let Some(pos) = steps.iter().position(|s| s.id == StepId::UiSmoke) {
