@@ -46,7 +46,7 @@ use windows::Win32::System::JobObjects::{
 };
 use windows::Win32::System::Threading::{
     CreateProcessW, GetExitCodeProcess, ResumeThread, TerminateProcess,
-    WaitForSingleObject, CREATE_SUSPENDED, PROCESS_INFORMATION, STARTUPINFOW,
+    WaitForSingleObject, CREATE_SUSPENDED, CREATE_NO_WINDOW, PROCESS_INFORMATION, STARTUPINFOW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsHungAppWindow,
@@ -319,7 +319,8 @@ impl StartupProbe for WinctlProbe {
 
         // SAFETY: `si` and `pi` are initialized stack locals; the app path
         // is a real NUL-terminated HSTRING kept alive across the call;
-        // `CREATE_SUSPENDED` only delays the first thread. Nothing here
+        // `CREATE_SUSPENDED | CREATE_NO_WINDOW` only delays the first thread
+        // and suppresses a console window for the probed exe. Nothing here
         // aliases caller memory.
         let mut pi: PROCESS_INFORMATION = unsafe { zeroed() };
         let app = HSTRING::from(exe.to_string_lossy().as_ref());
@@ -330,7 +331,7 @@ impl StartupProbe for WinctlProbe {
                 None,
                 None,
                 false,
-                CREATE_SUSPENDED,
+                CREATE_SUSPENDED | CREATE_NO_WINDOW,
                 None,
                 None,
                 &si,

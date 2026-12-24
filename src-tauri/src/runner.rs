@@ -38,7 +38,7 @@ impl Exec for TokioExec {
         // "npm" -> npm.exe, while Node.js ships npm.cmd) — the partner-
         // reported NodeWeb bug fix; unresolved names fall through unchanged,
         // keeping the fail-fast error path below intact.
-        let mut cmd = Command::new(resolve_command(&plan.command[0]));
+        let mut cmd = apply_no_window(Command::new(resolve_command(&plan.command[0])));
         cmd.args(plan.command[1..].iter().map(|a| a.as_str()))
             .current_dir(&plan.cwd)
             .stdout(Stdio::piped())
@@ -82,7 +82,7 @@ impl Exec for TokioExec {
                     if started.elapsed() >= timeout {
                         // Kill the whole tree; taskkill is present on every
                         // Windows 11 (plan: no CreateToolhelp32Snapshot needed).
-                        let _ = Command::new("taskkill")
+                        let _ = apply_no_window(Command::new("taskkill"))
                             .args(["/pid", &pid.to_string(), "/T", "/F"])
                             .stdout(Stdio::null())
                             .stderr(Stdio::null())
@@ -150,6 +150,35 @@ fn spawn_reader<R: Read + Send + 'static>(mut pipe: R) -> std::thread::JoinHandl
         let _ = pipe.read_to_end(&mut bytes);
         String::from_utf8_lossy(&bytes).into_owned()
     })
+}
+
+// --- Console-window suppression (partner request, 2026-12-24) ----------------
+//
+// TruthBench runs GUI-only: launched from Explorer, its process tree has no
+// console. A console-subsystem child (cmd.exe shims around npm.cmd / npx.cmd,
+// taskkill, node, nvidia-smi, where) can then make CreateProcess allocate a
+// console — flashing a terminal window on screen. Every child here speaks
+// through piped or nulled stdio, so detaching them from any console loses no
+// output. CREATE_NO_WINDOW (0x0800_0000) is the documented fix; the winctl
+// probe's raw CreateProcessW gets the same flag directly (it redirects no
+// stdio at all, making it the likeliest flash source of all).
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Give a spawned child no console window (Windows); identity elsewhere —
+/// POSIX children never flash console windows.
+#[cfg(windows)]
+pub(crate) fn apply_no_window(mut cmd: Command) -> Command {
+    // creation_flags lives on the Windows CommandExt trait, not on Command.
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+#[cfg(not(windows))]
+pub(crate) fn apply_no_window(cmd: Command) -> Command {
+    cmd
 }
 
 // --- Windows command resolution (partner-reported bug fix) ------------------
@@ -352,6 +381,31 @@ mod tests {
         ));
         assert_eq!(r.status, StepStatus::Passed, "errors were: {:?}", r.errors);
         assert_eq!(r.exit_code, Some(0));
+    }
+
+    // Partner request (2026-12-24): no console windows may flash when checks
+    // run from the GUI. The child reports its OWN GetConsoleWindow(): 0 means
+    // console-less (CREATE_NO_WINDOW applied). Before the fix the child
+    // inherits (or is allocated) the test harness's console, so this test
+    // fails with a non-zero handle — a real behavioral RED, not a mock.
+    #[cfg(windows)]
+    #[test]
+    fn spawned_children_get_no_console_window() {
+        // The P/Invoke one-liner rides the argument-array path untouched
+        // (no shell quoting involved).
+        let probe = r#"Add-Type -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();' -Name K -Namespace N; [N.K]::GetConsoleWindow()"#;
+        let r = TokioExec.exec(&plan_with(
+            vec![s("powershell"), s("-NoProfile"), s("-Command"), s(probe)],
+            std::env::temp_dir(),
+            60,
+        ));
+        assert_eq!(r.status, StepStatus::Passed, "errors were: {:?}", r.errors);
+        let reported = r.tail.lines().next().unwrap_or("").trim();
+        assert_eq!(
+            reported, "0",
+            "child's GetConsoleWindow() was {:?} — full tail: {:?}",
+            reported, r.tail
+        );
     }
 
     // --- Windows command resolution (partner-reported bug fix) ---------------

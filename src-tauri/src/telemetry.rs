@@ -1,6 +1,7 @@
 // Telemetry samplers: peak tracking, sysinfo system sampling, nvidia-smi probe.
 // Low overhead by design: 500 ms cadence, dedicated thread, peaks only.
 
+use crate::runner::apply_no_window;
 use crate::types::{HardwareInfo, RunMetrics};
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -152,7 +153,7 @@ pub fn nvidia_smi_available() -> bool {
     static CACHE: OnceLock<bool> = OnceLock::new();
     *CACHE.get_or_init(|| {
         let start = Instant::now();
-        let Ok(mut child) = Command::new("where")
+        let Ok(mut child) = apply_no_window(Command::new("where"))
             .args(["nvidia-smi"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -183,7 +184,7 @@ pub fn gpu_snapshot(timeout_secs: u64) -> Option<(String, u64)> {
         return None;
     }
     let start = Instant::now();
-    let mut child = Command::new("nvidia-smi")
+    let mut child = apply_no_window(Command::new("nvidia-smi"))
         .args(["--query-gpu=name,memory.used", "--format=csv,noheader,nounits"])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

@@ -17,6 +17,7 @@
 // - The script path resolves via CARGO_MANIFEST_DIR (dev/test). Bundling the
 //   script as a Tauri resource for distributed builds is deferred (see ledger).
 
+use crate::runner::apply_no_window;
 use crate::types::{Plan, StepId, StepResult, StepStatus};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -54,7 +55,7 @@ pub fn playwright_available(dir: &Path) -> bool {
 /// Bounded probe: `npx --no-install playwright --version` must exit 0 within
 /// 3 s. Tree-killed on timeout so no orphan node.exe lingers.
 fn npx_playwright_resolvable() -> bool {
-    let mut child = match Command::new("npx")
+    let mut child = match apply_no_window(Command::new("npx"))
         .args(["--no-install", "playwright", "--version"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -71,7 +72,7 @@ fn npx_playwright_resolvable() -> bool {
             Ok(None) => {
                 if Instant::now() >= deadline {
                     // Kill the whole tree (npx.cmd may spawn node.exe).
-                    let _ = Command::new("taskkill")
+                    let _ = apply_no_window(Command::new("taskkill"))
                         .args(["/pid", &pid.to_string(), "/T", "/F"])
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
@@ -133,7 +134,7 @@ pub fn web_smoke(entry: &Path, out_png: &Path) -> StepResult {
     let _ = std::fs::remove_file(&json_out);
 
     // Argument array (never a shell string) — Review Focus #1.
-    let mut cmd = Command::new("node");
+    let mut cmd = apply_no_window(Command::new("node"));
     cmd.args([
         script.as_os_str(),
         entry.as_os_str(),
@@ -167,7 +168,7 @@ pub fn web_smoke(entry: &Path, out_png: &Path) -> StepResult {
             }
             Ok(None) => {
                 if started.elapsed() >= timeout {
-                    let _ = Command::new("taskkill")
+                    let _ = apply_no_window(Command::new("taskkill"))
                         .args(["/pid", &pid.to_string(), "/T", "/F"])
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
